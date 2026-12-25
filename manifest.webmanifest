@@ -1,7 +1,7 @@
 {
   "name": "Laser Target Control",
   "short_name": "LaserTarget",
-  "description": "PWA-пульт управления лазерными мишенями TARGET по Bluetooth Low Energy",
+  "description": "PWA-пульт управления одной лазерной мишенью TARGET по Bluetooth Low Energy",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

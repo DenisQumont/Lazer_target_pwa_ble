@@ -5,6 +5,12 @@ import {
   CHAR_SERIAL_UUID,
 } from './commands.js';
 
+const STATE_RETRY_MS = 150;
+const STATE_RETRY_COUNT = 10;
+const STATE_POLL_MS = 500;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export function parseStatePacket(data) {
   if (!data || data.byteLength < 19) return null;
   return {
@@ -21,15 +27,15 @@ export function parseStatePacket(data) {
   };
 }
 
-// Обертка над одной мишенью: подключение, серийный номер, подписка на notify,
-// снимок состояния, отправка команд, счётчик попаданий (по фронту hit_active 0→1).
+// Обертка над одной мишенью: подключение, серийный номер, снимок состояния,
+// notify, опрос READ, отправка команд, счётчик попаданий.
 export class TargetDevice extends EventTarget {
   constructor(bluetoothDevice) {
     super();
     this.device = bluetoothDevice;
     this.status = 'idle'; // idle | connecting | connected | disconnected
     this.serial = null;
-    this.state = null; // последний распарсенный пакет состояния (19 байт)
+    this.state = null;
     this.hits = 0;
     this.calibrating = false;
     this._cmdChar = null;
@@ -37,6 +43,9 @@ export class TargetDevice extends EventTarget {
     this._onState = this._onState.bind(this);
     this._onDisconnected = this._onDisconnected.bind(this);
     this._listeningDisconnect = false;
+    this._gattChain = Promise.resolve();
+    this._pollTimer = null;
+    this._pollBusy = false;
   }
 
   get id() {
@@ -56,7 +65,16 @@ export class TargetDevice extends EventTarget {
     this.dispatchEvent(new Event('status'));
   }
 
+  // Web Bluetooth не любит параллельные GATT-операции: чтение, запись и notify
+  // идут строго по очереди, иначе состояние «иногда не приходит».
+  _withGatt(fn) {
+    const run = this._gattChain.then(fn, fn);
+    this._gattChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   _teardownLink() {
+    this._stopPolling();
     if (this._stateChar) {
       this._stateChar.removeEventListener('characteristicvaluechanged', this._onState);
     }
@@ -68,6 +86,22 @@ export class TargetDevice extends EventTarget {
     this._stateChar = null;
   }
 
+  _startPolling() {
+    this._stopPolling();
+    this._pollTimer = setInterval(() => {
+      if (this._pollBusy || !this.connected) return;
+      this.refreshState().catch(() => {});
+    }, STATE_POLL_MS);
+  }
+
+  _stopPolling() {
+    if (this._pollTimer) {
+      clearInterval(this._pollTimer);
+      this._pollTimer = null;
+    }
+    this._pollBusy = false;
+  }
+
   async connect() {
     if (this.connected) return;
     this._teardownLink();
@@ -77,8 +111,6 @@ export class TargetDevice extends EventTarget {
       const server = await this.device.gatt.connect();
       const svc = await server.getPrimaryService(SERVICE_UUID);
 
-      // Серийный номер из кастомной характеристики (SERIAL_NUMBER_PWA_UUID).
-      // Не критично: если прочитать не удалось, работаем без него.
       try {
         const serialChar = await svc.getCharacteristic(CHAR_SERIAL_UUID);
         const value = await serialChar.readValue();
@@ -89,23 +121,21 @@ export class TargetDevice extends EventTarget {
       }
 
       this._cmdChar = await svc.getCharacteristic(CHAR_COMMAND_UUID);
-
       this._stateChar = await svc.getCharacteristic(CHAR_STATE_UUID);
+
+      // Сначала читаем снимок: notify у прошивки приходит только при изменении
+      // и после первого пакета может больше не повториться.
+      await this.refreshState();
+
       this._stateChar.addEventListener('characteristicvaluechanged', this._onState);
-      await this._stateChar.startNotifications();
+      await this._withGatt(() => this._stateChar.startNotifications());
 
       this.device.addEventListener('gattdisconnected', this._onDisconnected);
       this._listeningDisconnect = true;
       this._setStatus('connected');
 
-      // Notify приходит только при изменении. После подключения читаем снимок,
-      // иначе карточка остаётся без режима, пока плата ничего не поменяет.
-      try {
-        const snapshot = await this._stateChar.readValue();
-        this._applyState(snapshot);
-      } catch {
-        // Если чтение не удалось, ждём первый notify.
-      }
+      await this._waitForState();
+      this._startPolling();
     } catch (err) {
       this._teardownLink();
       this._setStatus('disconnected');
@@ -113,16 +143,42 @@ export class TargetDevice extends EventTarget {
     }
   }
 
-  async send(bytes) {
-    if (!this.connected || !this._cmdChar) throw new Error('устройство не подключено');
-    if (this._cmdChar.properties.writeWithoutResponse) {
-      await this._cmdChar.writeValueWithoutResponse(bytes);
-    } else {
-      await this._cmdChar.writeValue(bytes);
+  async _waitForState() {
+    for (let i = 0; i < STATE_RETRY_COUNT && !this.state; i += 1) {
+      await this.refreshState();
+      if (!this.state) await sleep(STATE_RETRY_MS);
     }
   }
 
+  async refreshState() {
+    if (!this._stateChar) return this.state;
+    this._pollBusy = true;
+    try {
+      const snapshot = await this._withGatt(() => this._stateChar.readValue());
+      this._applyState(snapshot);
+    } catch {
+      // Пока характеристика пустая или GATT занят, ждём следующий цикл.
+    } finally {
+      this._pollBusy = false;
+    }
+    return this.state;
+  }
+
+  async send(bytes) {
+    if (!this.connected || !this._cmdChar) throw new Error('устройство не подключено');
+    await this._withGatt(async () => {
+      if (this._cmdChar.properties.writeWithoutResponse) {
+        await this._cmdChar.writeValueWithoutResponse(bytes);
+      } else {
+        await this._cmdChar.writeValue(bytes);
+      }
+    });
+    await sleep(40);
+    await this.refreshState();
+  }
+
   disconnect() {
+    this._stopPolling();
     if (this.device.gatt.connected) this.device.gatt.disconnect();
     else {
       this._teardownLink();
@@ -136,9 +192,6 @@ export class TargetDevice extends EventTarget {
     const first = this.state === null;
     const prevHit = first ? parsed.hit_active : this.state.hit_active;
     this.state = parsed;
-    // HIT_SHOW_TIME = 2000 мс, поэтому считаем попадания по фронту 0→1.
-    // Первый снимок только запоминаем: иначе попадание, уже идущее на плате,
-    // ошибочно увеличит счётчик при подключении.
     if (!first && prevHit === 0 && this.state.hit_active === 1) this.hits += 1;
     this.dispatchEvent(new Event('state'));
   }

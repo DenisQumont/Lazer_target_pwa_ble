@@ -1,4 +1,4 @@
-const CACHE = 'laser-target-v2';
+const CACHE = 'laser-target-v3';
 
 const ASSETS = [
   './',

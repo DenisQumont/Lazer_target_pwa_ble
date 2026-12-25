@@ -15,69 +15,112 @@
 <body>
 
 <header>
-  <div class="title">LASER TARGET<span class="sub">пульт управления мишенями</span></div>
-  <div class="header-actions">
-    <span id="conn-count" class="conn-count">0/5</span>
-    <button id="btn-connect" class="btn primary">Подключить мишень</button>
-  </div>
+  <div class="title">LASER TARGET<span class="sub">одна мишень</span></div>
+  <button id="btn-connect" class="btn primary">Подключить</button>
 </header>
 
-<!-- Панель одновременной отправки команд на все подключённые устройства -->
-<section id="bcast" class="panel hidden">
-  <h2>Всем подключённым <span id="bcast-count"></span></h2>
+<main class="app">
+  <p id="empty" class="empty">
+    Нажмите «Подключить» и выберите TARGET в диалоге Bluetooth.
+    Нужны Chrome или Edge. На iPhone — браузер Bluefy.
+  </p>
 
-  <div class="row">
-    <label>Режим
-      <select id="bcast-mode"></select>
-    </label>
-    <button id="bcast-send-mode" class="btn">Отправить режим</button>
-  </div>
+  <section id="panel" class="panel hidden">
+    <div class="card-head">
+      <div class="card-title">
+        <div id="dev-name" class="dev-name">TARGET</div>
+        <div id="dev-serial" class="dev-serial"></div>
+      </div>
+      <span id="badge" class="badge"></span>
+    </div>
 
-  <div class="row">
-    <span class="row-label">Эффект сейчас:</span>
-    <button class="btn sm" data-bfx="1">Лента</button>
-    <button class="btn sm" data-bfx="2">Соленоид</button>
-    <button class="btn sm" data-bfx="4">Зажигание</button>
-    <button class="btn sm" data-bfx="3">Лента+соленоид</button>
-    <button class="btn sm" data-bfx="6">Соленоид+зажигание</button>
-    <button class="btn sm" data-bfx="7">Всё</button>
-  </div>
+    <div id="status-hero" class="status-hero unknown">
+      <div class="status-kicker">состояние мишени</div>
+      <div id="status-title" class="status-title">Нет данных</div>
+      <div id="status-detail" class="status-detail"></div>
+      <div class="status-pills">
+        <span id="pill-detect"></span>
+        <span id="pill-mode" class="hidden"></span>
+        <span>попаданий: <b id="hit-count">0</b></span>
+      </div>
+    </div>
 
-  <div class="row">
-    <label>соленоид, мс <input id="b-push" type="number" min="0" max="65535" value="800"></label>
-    <button class="btn sm" data-bparam="push">всем</button>
-    <label>зажигание, мс <input id="b-fire" type="number" min="0" max="65535" value="1500"></label>
-    <button class="btn sm" data-bparam="fire">всем</button>
-    <label>порог, мВ <input id="b-thr" type="number" min="0" max="3300" value="1000"></label>
-    <button class="btn sm" data-bparam="thr">всем</button>
-  </div>
+    <div class="metrics">
+      <div><span>порог</span><b id="threshold">—</b></div>
+      <div><span>фон</span><b id="bg">—</b></div>
+      <div><span>шум σ</span><b id="sigma">—</b></div>
+      <div><span>сработает от</span><b id="trigger">—</b></div>
+    </div>
 
-  <div class="row">
-    <label>цвет ожидания <input id="b-c1" type="color" value="#00ff00"></label>
-    <button class="btn sm" data-bparam="c1">всем</button>
-    <label>цвет попадания <input id="b-c2" type="color" value="#ff0000"></label>
-    <button class="btn sm" data-bparam="c2">всем</button>
-  </div>
+    <div class="swatches">
+      <span>до попадания <i id="sw1" class="sw"></i></span>
+      <span>после попадания <i id="sw2" class="sw"></i></span>
+    </div>
 
-  <div class="row">
-    <button id="bcast-cal" class="btn">Калибровка всем</button>
-    <button id="bcast-reset" class="btn">Сброс всем</button>
-    <button id="bcast-zero" class="btn">Обнулить попадания</button>
-  </div>
-</section>
+    <form id="controls" class="ctl-block">
+      <div class="ctl-title">Управление</div>
 
-<main id="devices" class="grid"></main>
+      <label class="field">Режим
+        <select id="in-mode"></select>
+      </label>
 
-<p id="empty" class="empty">
-  Нет подключённых устройств. Нажмите «Подключить мишень» и выберите устройство TARGET
-  в диалоге Bluetooth. Требуется Chrome/Edge по HTTPS (на iPhone — браузер Bluefy,
-  Safari Web Bluetooth не поддерживает).
-</p>
+      <div class="btn-row">
+        <button type="button" class="btn" data-fx="1">Лента</button>
+        <button type="button" class="btn" data-fx="2">Соленоид</button>
+        <button type="button" class="btn" data-fx="4">Зажигание</button>
+        <button type="button" class="btn" data-fx="7">Всё сразу</button>
+      </div>
 
-<section class="panel">
-  <h2>Журнал</h2>
-  <div id="log" class="log"></div>
-</section>
+      <div class="fields">
+        <label class="field">Соленоид, мс
+          <span class="field-line">
+            <input id="in-push" type="number" min="0" max="65535">
+            <button type="button" class="btn sm" data-set="push">Задать</button>
+          </span>
+        </label>
+        <label class="field">Зажигание, мс
+          <span class="field-line">
+            <input id="in-fire" type="number" min="0" max="65535">
+            <button type="button" class="btn sm" data-set="fire">Задать</button>
+          </span>
+        </label>
+        <label class="field">Порог, мВ
+          <span class="field-line">
+            <input id="in-thr" type="number" min="0" max="3300">
+            <button type="button" class="btn sm" data-set="thr">Задать</button>
+          </span>
+        </label>
+      </div>
+
+      <div class="fields colors">
+        <label class="field">Цвет ожидания
+          <span class="field-line">
+            <input id="in-c1" type="color" value="#00ff00">
+            <button type="button" class="btn sm" data-set="c1">Задать</button>
+          </span>
+        </label>
+        <label class="field">Цвет попадания
+          <span class="field-line">
+            <input id="in-c2" type="color" value="#ff0000">
+            <button type="button" class="btn sm" data-set="c2">Задать</button>
+          </span>
+        </label>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="btn-cal" class="btn">Калибровка</button>
+        <button type="button" id="btn-reset" class="btn">Сброс</button>
+        <button type="button" id="btn-zero" class="btn">0 попаданий</button>
+        <button type="button" id="btn-refresh" class="btn">Обновить</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>Журнал</h2>
+    <div id="log" class="log"></div>
+  </section>
+</main>
 
 <script type="module" src="./js/app.js"></script>
 </body>
