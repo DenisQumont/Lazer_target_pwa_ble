@@ -66,14 +66,95 @@ async function broadcast(bytes, what) {
   log(`ВСЕМ: ${what} — доставлено ${ok}/${list.length}`);
 }
 
-function modeOptions() {
-  return MODES.filter((m) => m.id !== 7) // калибровка — отдельной кнопкой
-    .map((m) => `<option value="${m.id}">${m.id} — ${m.name}</option>`)
+function modeById(id) {
+  return MODES.find((m) => m.id === id) || null;
+}
+
+function modeOptions({ includeUnknown = false } = {}) {
+  const unknown = includeUnknown
+    ? '<option value="" disabled selected>режим неизвестен</option>'
+    : '';
+  const work = MODES.filter((m) => m.id <= 6)
+    .map((m) => `<option value="${m.id}">${m.name}</option>`)
     .join('');
+  const calibrate = '<option value="7" disabled>калибровка</option>';
+  const off = '<option value="8">выключена</option>';
+  return unknown + work + calibrate + off;
 }
 
 function rgbHex(r, g, b) {
   return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+function triggerMv(state) {
+  return state.background + state.threshold + 3 * state.sigma;
+}
+
+function describeTarget(dev) {
+  if (dev.status === 'connecting' || dev.status === 'idle') {
+    return {
+      kind: 'connecting',
+      title: 'Подключение',
+      detail: 'Открываем Bluetooth и читаем состояние мишени',
+      detect: 'нет связи',
+    };
+  }
+
+  if (dev.status !== 'connected') {
+    const mode = dev.state ? modeById(dev.state.mode) : null;
+    return {
+      kind: 'offline',
+      title: 'Нет связи',
+      detail: mode
+        ? `Последний режим: ${mode.name}. ${mode.hint}`
+        : 'Мишень отключена, текущий режим неизвестен',
+      detect: 'нет связи',
+    };
+  }
+
+  if (dev.calibrating || (dev.state && dev.state.mode === 7)) {
+    return {
+      kind: 'calibrate',
+      title: 'Калибровка',
+      detail: 'Детект попаданий выключен. Лазер не должен светить в матрицу',
+      detect: 'детект выкл',
+    };
+  }
+
+  if (!dev.state) {
+    return {
+      kind: 'unknown',
+      title: 'Нет данных',
+      detail: 'Связь есть, но мишень ещё не прислала своё состояние',
+      detect: 'режим неизвестен',
+    };
+  }
+
+  const mode = modeById(dev.state.mode);
+  if (dev.state.mode === 8) {
+    return {
+      kind: 'standby',
+      title: 'Выключена',
+      detail: 'Лента погашена, попадания не считаются',
+      detect: 'детект выкл',
+    };
+  }
+
+  if (dev.state.hit_active === 1) {
+    return {
+      kind: 'hit',
+      title: 'Попадание',
+      detail: mode ? `Сейчас отрабатывает режим «${mode.name}»` : 'Идёт показ попадания',
+      detect: 'детект на паузе',
+    };
+  }
+
+  return {
+    kind: 'armed',
+    title: 'Ждёт попадание',
+    detail: mode ? mode.hint : `Режим ${dev.state.mode}`,
+    detect: 'детект включён',
+  };
 }
 
 // Калибровка одного устройства: [0x07], пауза ≥1.2 с, возврат рабочего режима.
@@ -103,56 +184,63 @@ function renderDevice(dev) {
       <span class="badge"></span>
       <button class="btn sm btn-toggle" title="Отключить / переподключить"></button>
     </div>
-    <div class="stat-row">
-      <span>Попаданий: <b class="hit-count">0</b></span>
-      <span class="hit-lamp">ожидание</span>
+    <div class="status-hero">
+      <div class="status-kicker">состояние мишени</div>
+      <div class="status-title"></div>
+      <div class="status-detail"></div>
+      <div class="status-pills">
+        <span class="pill-detect"></span>
+        <span class="pill-mode"></span>
+        <span>попаданий: <b class="hit-count">0</b></span>
+      </div>
     </div>
-    <div class="stat-row small">
-      <span>режим: <b class="mode-name">—</b></span>
-      <span>порог: <b class="threshold">—</b> мВ</span>
-    </div>
-    <div class="stat-row small">
-      <span>фон: <b class="bg">—</b> мВ</span>
-      <span>σ шума: <b class="sigma">—</b> мВ</span>
+    <div class="metrics">
+      <div><span>порог</span><b class="threshold">—</b></div>
+      <div><span>фон</span><b class="bg">—</b></div>
+      <div><span>шум σ</span><b class="sigma">—</b></div>
+      <div><span>сработает от</span><b class="trigger">—</b></div>
     </div>
     <div class="swatches">
-      <span>цвет ожидания <i class="sw sw1"></i></span>
-      <span>цвет попадания <i class="sw sw2"></i></span>
+      <span>до попадания <i class="sw sw1"></i></span>
+      <span>после попадания <i class="sw sw2"></i></span>
     </div>
-    <div class="ctl-row">
-      <label>Режим <select class="in-mode">${modeOptions()}</select></label>
-    </div>
-    <div class="ctl-row">
-      <span class="row-label">Эффект сейчас:</span>
-      <button class="btn sm" data-fx="${FX.LED}">LED</button>
-      <button class="btn sm" data-fx="${FX.PUSH}">PUSH</button>
-      <button class="btn sm" data-fx="${FX.FIRE}">FIRE</button>
-      <button class="btn sm" data-fx="${FX.ALL}">ВСЁ</button>
-    </div>
-    <div class="ctl-row">
-      <label>соленоид, мс <input class="in-push" type="number" min="0" max="65535"></label>
-      <button class="btn sm" data-set="push">→</button>
-    </div>
-    <div class="ctl-row">
-      <label>зажигание, мс <input class="in-fire" type="number" min="0" max="65535"></label>
-      <button class="btn sm" data-set="fire">→</button>
-    </div>
-    <div class="ctl-row">
-      <label>порог, мВ <input class="in-thr" type="number" min="0" max="3300"></label>
-      <button class="btn sm" data-set="thr">→</button>
-    </div>
-    <div class="ctl-row">
-      <label>цвет ожидания <input class="in-c1" type="color"></label>
-      <button class="btn sm" data-set="c1">→</button>
-    </div>
-    <div class="ctl-row">
-      <label>цвет попадания <input class="in-c2" type="color"></label>
-      <button class="btn sm" data-set="c2">→</button>
-    </div>
-    <div class="ctl-row">
-      <button class="btn btn-cal">Калибровка</button>
-      <button class="btn" data-act="reset">Сброс</button>
-      <button class="btn" data-act="zero">0 попаданий</button>
+    <div class="ctl-block">
+      <div class="ctl-title">Управление</div>
+      <div class="ctl-row">
+        <label>Режим <select class="in-mode">${modeOptions({ includeUnknown: true })}</select></label>
+      </div>
+      <div class="ctl-row">
+        <span class="row-label">Эффект сейчас:</span>
+        <button class="btn sm" data-fx="${FX.LED}">Лента</button>
+        <button class="btn sm" data-fx="${FX.PUSH}">Соленоид</button>
+        <button class="btn sm" data-fx="${FX.FIRE}">Зажигание</button>
+        <button class="btn sm" data-fx="${FX.ALL}">Всё</button>
+      </div>
+      <div class="ctl-row">
+        <label>соленоид, мс <input class="in-push" type="number" min="0" max="65535"></label>
+        <button class="btn sm" data-set="push">→</button>
+      </div>
+      <div class="ctl-row">
+        <label>зажигание, мс <input class="in-fire" type="number" min="0" max="65535"></label>
+        <button class="btn sm" data-set="fire">→</button>
+      </div>
+      <div class="ctl-row">
+        <label>порог, мВ <input class="in-thr" type="number" min="0" max="3300"></label>
+        <button class="btn sm" data-set="thr">→</button>
+      </div>
+      <div class="ctl-row">
+        <label>цвет ожидания <input class="in-c1" type="color"></label>
+        <button class="btn sm" data-set="c1">→</button>
+      </div>
+      <div class="ctl-row">
+        <label>цвет попадания <input class="in-c2" type="color"></label>
+        <button class="btn sm" data-set="c2">→</button>
+      </div>
+      <div class="ctl-row">
+        <button class="btn btn-cal">Калибровка</button>
+        <button class="btn" data-act="reset">Сброс</button>
+        <button class="btn" data-act="zero">0 попаданий</button>
+      </div>
     </div>`;
   devicesEl.appendChild(card);
 
@@ -162,12 +250,16 @@ function renderDevice(dev) {
     serial: card.querySelector('.dev-serial'),
     badge: card.querySelector('.badge'),
     toggle: card.querySelector('.btn-toggle'),
+    hero: card.querySelector('.status-hero'),
+    statusTitle: card.querySelector('.status-title'),
+    statusDetail: card.querySelector('.status-detail'),
+    detect: card.querySelector('.pill-detect'),
+    modePill: card.querySelector('.pill-mode'),
     hits: card.querySelector('.hit-count'),
-    lamp: card.querySelector('.hit-lamp'),
-    modeName: card.querySelector('.mode-name'),
     thr: card.querySelector('.threshold'),
     bg: card.querySelector('.bg'),
     sigma: card.querySelector('.sigma'),
+    trigger: card.querySelector('.trigger'),
     sw1: card.querySelector('.sw1'),
     sw2: card.querySelector('.sw2'),
     inMode: card.querySelector('.in-mode'),
@@ -196,7 +288,10 @@ function renderDevice(dev) {
   });
 
   ui.inMode.addEventListener('change', () => {
-    sendTo(dev, modeCommand(Number(ui.inMode.value)), 'режим');
+    if (ui.inMode.value === '') return;
+    const mode = Number(ui.inMode.value);
+    if (!Number.isInteger(mode) || mode === 7) return;
+    sendTo(dev, modeCommand(mode), 'режим');
   });
 
   card.querySelectorAll('[data-fx]').forEach((btn) => {
@@ -239,28 +334,43 @@ function updateCard(dev) {
   ui.serial.textContent = dev.serial ? `S/N ${dev.serial}` : '';
   ui.badge.textContent =
     dev.status === 'connected' ? 'онлайн' :
-    dev.status === 'connecting' ? 'подключение…' : 'офлайн';
-  ui.badge.className = `badge ${dev.status}`;
+    (dev.status === 'connecting' || dev.status === 'idle') ? 'подключение…' : 'офлайн';
+  ui.badge.className = `badge ${dev.status === 'idle' ? 'connecting' : dev.status}`;
   ui.toggle.textContent = dev.status === 'connected' ? '×' : '↻';
-  ui.card.classList.toggle('offline', dev.status !== 'connected');
+  ui.card.classList.toggle('offline', dev.status === 'disconnected');
   ui.hits.textContent = dev.hits;
   ui.btnCal.disabled = dev.calibrating || !dev.connected;
   ui.btnCal.textContent = dev.calibrating ? 'Калибровка…' : 'Калибровка';
 
+  const view = describeTarget(dev);
+  ui.hero.className = `status-hero ${view.kind}`;
+  ui.statusTitle.textContent = view.title;
+  ui.statusDetail.textContent = view.detail;
+  ui.detect.textContent = view.detect;
+
   const s = dev.state;
-  if (!s) return;
-  const mode = MODES.find((m) => m.id === s.mode);
-  ui.modeName.textContent = mode ? mode.name : String(s.mode);
-  ui.thr.textContent = s.threshold;
-  ui.bg.textContent = s.background;
-  ui.sigma.textContent = s.sigma;
+  const mode = s ? modeById(s.mode) : null;
+  ui.modePill.textContent = mode ? mode.name : '';
+  ui.modePill.classList.toggle('hidden', !mode);
+
+  if (!s) {
+    ui.thr.textContent = '—';
+    ui.bg.textContent = '—';
+    ui.sigma.textContent = '—';
+    ui.trigger.textContent = '—';
+    ui.sw1.style.background = '';
+    ui.sw2.style.background = '';
+    if (document.activeElement !== ui.inMode) ui.inMode.value = '';
+    return;
+  }
+
+  ui.thr.textContent = `${s.threshold} мВ`;
+  ui.bg.textContent = `${s.background} мВ`;
+  ui.sigma.textContent = `${s.sigma} мВ`;
+  ui.trigger.textContent = `${triggerMv(s)} мВ`;
   ui.sw1.style.background = rgbHex(s.r1, s.g1, s.b1);
   ui.sw2.style.background = rgbHex(s.r2, s.g2, s.b2);
-  const hit = s.hit_active === 1;
-  ui.lamp.textContent = hit ? 'ПОПАДАНИЕ' : 'ожидание';
-  ui.lamp.classList.toggle('hit', hit);
 
-  // Обновляем поля ввода из состояния, но не трогаем то, что редактирует пользователь.
   const set = (input, value) => {
     if (document.activeElement !== input) input.value = value;
   };
@@ -273,8 +383,17 @@ function updateCard(dev) {
 }
 
 function bindDeviceEvents(dev) {
-  dev.addEventListener('state', () => updateCard(dev));
+  let announcedState = false;
+  dev.addEventListener('state', () => {
+    updateCard(dev);
+    if (!announcedState && dev.state) {
+      announcedState = true;
+      const view = describeTarget(dev);
+      log(`${dev.label}: ${view.title.toLowerCase()} · ${view.detail}`);
+    }
+  });
   dev.addEventListener('status', () => {
+    if (dev.status === 'connecting') announcedState = false;
     updateCard(dev);
     updateConnCount();
     if (dev.status === 'connected') log(`${dev.label}: подключено`);
@@ -338,7 +457,11 @@ connectBtn.addEventListener('click', addDevice);
 
 document.getElementById('bcast-mode').innerHTML = modeOptions();
 document.getElementById('bcast-send-mode').addEventListener('click', () => {
-  broadcast(modeCommand(Number(document.getElementById('bcast-mode').value)), 'режим');
+  const raw = document.getElementById('bcast-mode').value;
+  if (raw === '') return;
+  const mode = Number(raw);
+  if (!Number.isInteger(mode) || mode === 7) return;
+  broadcast(modeCommand(mode), 'режим');
 });
 document.querySelectorAll('[data-bfx]').forEach((btn) => {
   btn.addEventListener('click', () => {

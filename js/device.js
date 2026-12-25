@@ -5,8 +5,24 @@ import {
   CHAR_SERIAL_UUID,
 } from './commands.js';
 
+export function parseStatePacket(data) {
+  if (!data || data.byteLength < 19) return null;
+  return {
+    hit_active: data.getUint8(0),
+    mode: data.getUint8(1),
+    light_Mode: data.getUint8(2),
+    push_Time: data.getUint16(3, true),
+    fire_Time: data.getUint16(5, true),
+    threshold: data.getUint16(7, true),
+    background: data.getUint16(9, true),
+    sigma: data.getUint16(11, true),
+    r1: data.getUint8(13), g1: data.getUint8(14), b1: data.getUint8(15),
+    r2: data.getUint8(16), g2: data.getUint8(17), b2: data.getUint8(18),
+  };
+}
+
 // Обертка над одной мишенью: подключение, серийный номер, подписка на notify,
-// отправка команд, счётчик попаданий (по фронту hit_active 0→1).
+// снимок состояния, отправка команд, счётчик попаданий (по фронту hit_active 0→1).
 export class TargetDevice extends EventTarget {
   constructor(bluetoothDevice) {
     super();
@@ -20,6 +36,7 @@ export class TargetDevice extends EventTarget {
     this._stateChar = null;
     this._onState = this._onState.bind(this);
     this._onDisconnected = this._onDisconnected.bind(this);
+    this._listeningDisconnect = false;
   }
 
   get id() {
@@ -39,8 +56,22 @@ export class TargetDevice extends EventTarget {
     this.dispatchEvent(new Event('status'));
   }
 
+  _teardownLink() {
+    if (this._stateChar) {
+      this._stateChar.removeEventListener('characteristicvaluechanged', this._onState);
+    }
+    if (this._listeningDisconnect) {
+      this.device.removeEventListener('gattdisconnected', this._onDisconnected);
+      this._listeningDisconnect = false;
+    }
+    this._cmdChar = null;
+    this._stateChar = null;
+  }
+
   async connect() {
     if (this.connected) return;
+    this._teardownLink();
+    this.state = null;
     this._setStatus('connecting');
     try {
       const server = await this.device.gatt.connect();
@@ -60,12 +91,23 @@ export class TargetDevice extends EventTarget {
       this._cmdChar = await svc.getCharacteristic(CHAR_COMMAND_UUID);
 
       this._stateChar = await svc.getCharacteristic(CHAR_STATE_UUID);
-      await this._stateChar.startNotifications();
       this._stateChar.addEventListener('characteristicvaluechanged', this._onState);
+      await this._stateChar.startNotifications();
 
       this.device.addEventListener('gattdisconnected', this._onDisconnected);
+      this._listeningDisconnect = true;
       this._setStatus('connected');
+
+      // Notify приходит только при изменении. После подключения читаем снимок,
+      // иначе карточка остаётся без режима, пока плата ничего не поменяет.
+      try {
+        const snapshot = await this._stateChar.readValue();
+        this._applyState(snapshot);
+      } catch {
+        // Если чтение не удалось, ждём первый notify.
+      }
     } catch (err) {
+      this._teardownLink();
       this._setStatus('disconnected');
       throw err;
     }
@@ -82,31 +124,31 @@ export class TargetDevice extends EventTarget {
 
   disconnect() {
     if (this.device.gatt.connected) this.device.gatt.disconnect();
-    else this._setStatus('disconnected');
+    else {
+      this._teardownLink();
+      this._setStatus('disconnected');
+    }
   }
 
-  _onState(event) {
-    const d = event.target.value;
-    if (d.byteLength < 19) return;
-    const prevHit = this.state ? this.state.hit_active : 0;
-    this.state = {
-      hit_active: d.getUint8(0),
-      mode: d.getUint8(1),
-      light_Mode: d.getUint8(2),
-      push_Time: d.getUint16(3, true),
-      fire_Time: d.getUint16(5, true),
-      threshold: d.getUint16(7, true),
-      background: d.getUint16(9, true),
-      sigma: d.getUint16(11, true),
-      r1: d.getUint8(13), g1: d.getUint8(14), b1: d.getUint8(15),
-      r2: d.getUint8(16), g2: d.getUint8(17), b2: d.getUint8(18),
-    };
+  _applyState(data) {
+    const parsed = parseStatePacket(data);
+    if (!parsed) return;
+    const first = this.state === null;
+    const prevHit = first ? parsed.hit_active : this.state.hit_active;
+    this.state = parsed;
     // HIT_SHOW_TIME = 2000 мс, поэтому считаем попадания по фронту 0→1.
-    if (prevHit === 0 && this.state.hit_active === 1) this.hits += 1;
+    // Первый снимок только запоминаем: иначе попадание, уже идущее на плате,
+    // ошибочно увеличит счётчик при подключении.
+    if (!first && prevHit === 0 && this.state.hit_active === 1) this.hits += 1;
     this.dispatchEvent(new Event('state'));
   }
 
+  _onState(event) {
+    this._applyState(event.target.value);
+  }
+
   _onDisconnected() {
+    this._teardownLink();
     this._setStatus('disconnected');
   }
 }
