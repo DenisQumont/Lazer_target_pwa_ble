@@ -44,6 +44,16 @@ const ui = {
   btnCal: document.getElementById('btn-cal'),
 };
 
+const dirtyInputs = new Set();
+
+function markDirty(input) {
+  dirtyInputs.add(input);
+}
+
+function clearDirty(input) {
+  dirtyInputs.delete(input);
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function log(msg) {
@@ -149,7 +159,19 @@ async function send(bytes, what) {
   if (!device) return false;
   try {
     await device.send(bytes);
+    log(`${what}: отправлено`);
     return true;
+  } catch (err) {
+    log(`ошибка «${what}»: ${err.message}`);
+    return false;
+  }
+}
+
+async function sendColor(cmd, input, what) {
+  try {
+    const ok = await send(colorCommand(cmd, input.value), what);
+    if (ok) clearDirty(input);
+    return ok;
   } catch (err) {
     log(`ошибка «${what}»: ${err.message}`);
     return false;
@@ -227,7 +249,10 @@ function updateUi() {
   ui.sw2.style.background = rgbHex(s.r2, s.g2, s.b2);
 
   const set = (input, value) => {
-    if (document.activeElement !== input) input.value = value;
+    // Опрос состояния идёт каждые 0,5 с. Нельзя затирать цвет или число,
+    // которые пользователь уже выбрал, но ещё не отправил.
+    if (dirtyInputs.has(input) || document.activeElement === input) return;
+    input.value = value;
   };
   set(ui.inMode, String(s.mode));
   set(ui.inPush, s.push_Time);
@@ -323,20 +348,37 @@ document.querySelectorAll('[data-fx]').forEach((btn) => {
   });
 });
 
-document.querySelector('[data-set="push"]').addEventListener('click', () => {
-  send(u16Command(CMD.SET_PUSH_TIME, ui.inPush.value), 'время соленоида');
+[ui.inPush, ui.inFire, ui.inThr, ui.inC1, ui.inC2].forEach((input) => {
+  input.addEventListener('input', () => markDirty(input));
+  input.addEventListener('change', () => markDirty(input));
 });
-document.querySelector('[data-set="fire"]').addEventListener('click', () => {
-  send(u16Command(CMD.SET_FIRE_TIME, ui.inFire.value), 'время зажигания');
+
+document.querySelector('[data-set="push"]').addEventListener('click', async () => {
+  if (await send(u16Command(CMD.SET_PUSH_TIME, ui.inPush.value), 'время соленоида')) {
+    clearDirty(ui.inPush);
+  }
 });
-document.querySelector('[data-set="thr"]').addEventListener('click', () => {
-  send(u16Command(CMD.SET_THRESHOLD, ui.inThr.value), 'порог');
+document.querySelector('[data-set="fire"]').addEventListener('click', async () => {
+  if (await send(u16Command(CMD.SET_FIRE_TIME, ui.inFire.value), 'время зажигания')) {
+    clearDirty(ui.inFire);
+  }
+});
+document.querySelector('[data-set="thr"]').addEventListener('click', async () => {
+  if (await send(u16Command(CMD.SET_THRESHOLD, ui.inThr.value), 'порог')) {
+    clearDirty(ui.inThr);
+  }
 });
 document.querySelector('[data-set="c1"]').addEventListener('click', () => {
-  send(colorCommand(CMD.SET_COLOUR1, ui.inC1.value), 'цвет ожидания');
+  sendColor(CMD.SET_COLOUR1, ui.inC1, 'цвет ожидания');
 });
 document.querySelector('[data-set="c2"]').addEventListener('click', () => {
-  send(colorCommand(CMD.SET_COLOUR2, ui.inC2.value), 'цвет попадания');
+  sendColor(CMD.SET_COLOUR2, ui.inC2, 'цвет попадания');
+});
+ui.inC1.addEventListener('change', () => {
+  sendColor(CMD.SET_COLOUR1, ui.inC1, 'цвет ожидания');
+});
+ui.inC2.addEventListener('change', () => {
+  sendColor(CMD.SET_COLOUR2, ui.inC2, 'цвет попадания');
 });
 
 ui.btnCal.addEventListener('click', () => calibrate());
